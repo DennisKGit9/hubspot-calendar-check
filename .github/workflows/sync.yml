@@ -45,7 +45,7 @@ jobs:
       - name: Regression tests
         run: python -m unittest discover -s tests -v
       - name: Live public API diagnostic (no secrets or publishing)
-        run: python -m src.main --once --dry-run
+        run: python -m src.main --once
 
   build:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
