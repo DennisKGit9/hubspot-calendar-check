@@ -21,6 +21,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Build a busy-slot iCalendar feed from a HubSpot meetings link.")
     p.add_argument("--once", action="store_true", help="Bypass the 19:00 Berlin time guard.")
     p.add_argument("--dry-run", action="store_true", help="Compute and print only; do not write the .ics file.")
+    p.add_argument("--allow-empty", action="store_true", help="Explicitly allow a verified empty snapshot.")
     p.add_argument("--verbose", action="store_true", help="Print each busy block.")
     return p.parse_args(argv)
 
@@ -36,12 +37,15 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"Fetching {config.months_ahead} month(s) of busy times for slug "
           f"{config.hubspot_slug!r} from {config.hubspot_api_base}")
-    periods = fetch_busy_periods(config)
+    periods = fetch_busy_periods(config, allow_empty=args.allow_empty)
     print(f"Fetched {len(periods)} raw busy period(s)")
 
     busy = compute_busy(periods, config)
     print(f"Computed {len(busy)} busy block(s) within {config.work_start_hour:02d}:00-"
           f"{config.work_end_hour:02d}:00 {config.timezone}, days {sorted(config.work_days)}")
+
+    if not busy and not args.allow_empty:
+        raise RuntimeError("Zero working-hours busy blocks; refusing to overwrite the calendar")
 
     if args.verbose or args.dry_run:
         for b in busy:
