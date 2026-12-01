@@ -10,11 +10,17 @@ on:
     # silently skipped.
     - cron: "13 8 * * *"
     - cron: "47 17 * * *"
-  workflow_dispatch: {}
+  pull_request: {}
+  workflow_dispatch:
+    inputs:
+      allow_empty:
+        description: 'Publish an independently verified empty calendar (normally false)'
+        type: boolean
+        default: false
 
 # Need write access to push the generated feed to the gh-pages branch.
 permissions:
-  contents: write
+  contents: read
 
 # Never run two publishes at once; never cancel an in-progress one.
 concurrency:
@@ -22,8 +28,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  pr-check:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Regression tests
+        run: python -m unittest discover -s tests -v
+      - name: Live public API diagnostic (no secrets or publishing)
+        run: python -m src.main --once
+
+  build:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -34,15 +62,23 @@ jobs:
 
       - run: pip install -r requirements.txt
 
+      - name: Regression tests
+        run: python -m unittest discover -s tests -v
+
       - name: Build busy.ics
         id: build
+        env:
+          HUBSPOT_ACCESS_TOKEN: ${{ secrets.HUBSPOT_ACCESS_TOKEN }}
+          ALLOW_EMPTY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_empty }}
         run: |
           # Always build: compute_busy() already drops anything before the
           # actual wall-clock time at run time, so there's no need to gate
           # this on the schedule having fired at a particular hour (an
           # earlier exact-hour time guard made every run a no-op once
           # GitHub started delivering scheduled runs hours late).
-          python -m src.main --once
+          args=(--once)
+          if [ "$ALLOW_EMPTY" = "true" ]; then args+=(--allow-empty); fi
+          python -m src.main "${args[@]}"
           if [ -f output/busy.ics ]; then
             echo "built=true" >> "$GITHUB_OUTPUT"
           else
@@ -54,12 +90,17 @@ jobs:
       # Publish the feed to the gh-pages branch via git (no Actions artifact
       # storage involved, so this is unaffected by the artifact storage quota).
       - name: Publish feed to gh-pages
-        if: steps.build.outputs.built == 'true'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.build.outputs.built == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           work="$(mktemp -d)"
+          git clone --quiet --single-branch --branch gh-pages "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$work" || {
+            git init -q "$work"
+            git -C "$work" checkout -q -b gh-pages
+            git -C "$work" remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          }
           cp output/busy.ics "$work/busy.ics"
           cat > "$work/index.html" <<'HTML'
           <!doctype html><meta charset="utf-8"><title>HubSpot Busy feed</title>
@@ -70,11 +111,13 @@ jobs:
           </body>
           HTML
           cd "$work"
-          git init -q
-          git checkout -q -b gh-pages
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
+          if git diff --cached --quiet; then
+            echo "Feed unchanged; no commit needed."
+            exit 0
+          fi
           git commit -qm "Publish busy.ics ($(date -u +%FT%TZ))"
-          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
+          git push origin gh-pages
           echo "Published to gh-pages."

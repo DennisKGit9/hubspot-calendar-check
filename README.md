@@ -23,7 +23,7 @@ Pages. You subscribe to the URL once; your calendar re-polls it automatically.
    time, and merges overlapping/adjacent blocks.
 3. `src/ics_writer.py` writes a full-snapshot `output/busy.ics` with deterministic
    event UIDs (re-publishing updates events in place; freed slots disappear).
-4. `.github/workflows/sync.yml` runs twice a day and force-pushes the feed to
+4. `.github/workflows/sync.yml` runs twice a day and pushes the feed with retained commit history to
    the `gh-pages` branch (served by Pages "Deploy from a branch" — no Actions
    artifact storage involved). Every run rebuilds unconditionally: `compute_busy()`
    drops anything before the actual time at run time, so there's no need to
@@ -36,7 +36,7 @@ Pages. You subscribe to the URL once; your calendar re-polls it automatically.
 ## One-time setup
 
 1. **Run the workflow once:** **Actions → hubspot-busy-ics → Run workflow**.
-   This builds the feed and force-pushes it to the `gh-pages` branch.
+   This builds the feed and pushes it to the `gh-pages` branch.
 2. **Enable GitHub Pages:** repo **Settings → Pages → Source = "Deploy from a
    branch"**, branch **`gh-pages`**, folder **`/ (root)`**.
 3. **Subscribe in Google Calendar:** *Other calendars → ＋ → Subscribe to
@@ -46,8 +46,11 @@ Pages. You subscribe to the URL once; your calendar re-polls it automatically.
 Google refreshes subscribed URLs on its own cadence (often several hours up to a
 day) — this is a Google behavior, not something the feed controls.
 
-No secrets are required: the HubSpot endpoint is public and the push to
-`gh-pages` uses the built-in `GITHUB_TOKEN`.
+The legacy public endpoint needs no secret. If it no longer exposes busy periods,
+configure a HubSpot access token with `scheduler.meetings.meeting-link.read`
+as the GitHub Actions secret `HUBSPOT_ACCESS_TOKEN`; the sync then uses the
+versioned authenticated Scheduler API. Confirm token eligibility in HubSpot.
+The push uses the built-in `GITHUB_TOKEN`.
 
 > **Note:** GitHub Pages on a **private** repo requires a paid plan (Pro/Team).
 > If the repo is private and on the Free plan, either make it public or host the
@@ -94,3 +97,17 @@ timezone, output path). All values are optional.
 - If HubSpot changes the JSON shape, `fetch_busy_periods` raises with a
   diagnostic snippet — confirm the live request in your browser's network tab and
   adjust `HUBSPOT_API_BASE` / `HUBSPOT_AVAILABILITY_PATH` or the parser.
+
+## Empty-feed incidents and recovery
+
+The sync retries three times and fails closed on missing/malformed busy data,
+offline users, or an empty result. It never replaces a good feed with an
+unverified empty snapshot. Logs show per-month shape and counts, not event
+details or credentials. If all three attempts fail, check HubSpot's connected
+availability calendar and the scheduling page troubleshooting mode. If the
+public API no longer supplies busy times, configure the authenticated secret.
+Run the workflow manually after repair. Only select allow_empty after checking
+independently that the calendar really has no applicable busy events.
+PR runs perform tests and a live read without publishing. Scheduled publishes
+retain gh-pages history. The old force-push history may be unrecoverable;
+this change cannot restore deleted historical snapshots by itself.
